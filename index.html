@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<title>Live Lecture Recorder - MVP</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 900px; margin: 40px auto; padding: 0 16px; }
+  h1 { font-size: 20px; }
+  #status { color: #666; margin-bottom: 16px; }
+  button { padding: 10px 18px; font-size: 14px; cursor: pointer; margin-right: 8px; }
+  .panels { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 20px; }
+  .panel { border: 1px solid #ddd; border-radius: 8px; padding: 12px; height: 400px; overflow-y: auto; white-space: pre-wrap; font-size: 14px; line-height: 1.6; }
+  .panel h3 { margin-top: 0; font-size: 14px; color: #555; }
+</style>
+</head>
+<body>
+
+<h1>Live Lecture Recorder — MVP</h1>
+
+<div style="margin-bottom: 12px;">
+  <label style="margin-right: 16px;">
+    <input type="radio" name="source" value="mic" checked /> Mikrofon (kuliah langsung, tatap muka)
+  </label>
+  <label>
+    <input type="radio" name="source" value="tab" /> Tab/aplikasi lain (YouTube, Zoom, video call) — tanpa perlu mic
+  </label>
+</div>
+
+<div id="status">Belum merekam</div>
+
+<button id="startBtn">Mulai rekam</button>
+<button id="stopBtn" disabled>Stop</button>
+
+<div class="panels">
+  <div class="panel">
+    <h3>Transkrip live</h3>
+    <div id="transcript"></div>
+  </div>
+  <div class="panel">
+    <h3>Resume berjalan</h3>
+    <div id="resume">(belum ada, resume muncul beberapa saat setelah kuliah mulai)</div>
+  </div>
+</div>
+
+<script>
+let mediaRecorder;
+let socket;
+
+const startBtn = document.getElementById("startBtn");
+const stopBtn = document.getElementById("stopBtn");
+const statusEl = document.getElementById("status");
+const transcriptEl = document.getElementById("transcript");
+const resumeEl = document.getElementById("resume");
+
+async function getAudioStream(sourceType) {
+  if (sourceType === "mic") {
+    // Butuh mikrofon fisik/virtual di perangkat
+    return navigator.mediaDevices.getUserMedia({ audio: true });
+  }
+
+  // sourceType === "tab": ambil audio dari tab/aplikasi lain (mis. tab YouTube, jendela Zoom)
+  // Browser akan minta kamu pilih tab/window/screen mana yang mau di-share.
+  // PENTING: waktu dialog share muncul, centang "Share tab audio" / "Bagikan audio tab".
+  const displayStream = await navigator.mediaDevices.getDisplayMedia({
+    video: true, // browser mewajibkan video di request, kita buang setelah dapat izin
+    audio: true,
+  });
+
+  const audioTracks = displayStream.getAudioTracks();
+  if (audioTracks.length === 0) {
+    displayStream.getTracks().forEach((t) => t.stop());
+    throw new Error(
+      "Tidak ada audio yang ter-share. Pastikan centang opsi 'share audio' saat memilih tab/window."
+    );
+  }
+
+  // Video tidak dipakai, matikan supaya tidak boros resource
+  displayStream.getVideoTracks().forEach((t) => t.stop());
+
+  return new MediaStream(audioTracks);
+}
+
+startBtn.addEventListener("click", async () => {
+  const sourceType = document.querySelector('input[name="source"]:checked').value;
+
+  let stream;
+  try {
+    stream = await getAudioStream(sourceType);
+  } catch (err) {
+    statusEl.textContent = "Gagal mengambil audio: " + err.message;
+    return;
+  }
+
+  socket = new WebSocket(`ws://${window.location.host}`);
+
+  socket.onopen = () => {
+    statusEl.textContent = "Merekam...";
+    mediaRecorder = new MediaRecorder(stream, { mimeType: "audio/webm;codecs=opus" });
+
+    mediaRecorder.ondataavailable = (event) => {
+      if (event.data.size > 0 && socket.readyState === WebSocket.OPEN) {
+        socket.send(event.data);
+      }
+    };
+
+    // Kirim potongan audio tiap 250ms supaya transkrip terasa live
+    mediaRecorder.start(250);
+  };
+
+  socket.onmessage = (event) => {
+    const msg = JSON.parse(event.data);
+    if (msg.type === "transcript") {
+      transcriptEl.textContent += " " + msg.text;
+      transcriptEl.scrollTop = transcriptEl.scrollHeight;
+    } else if (msg.type === "resume") {
+      resumeEl.textContent = msg.text;
+    }
+  };
+
+  socket.onclose = () => {
+    statusEl.textContent = "Terputus";
+  };
+
+  startBtn.disabled = true;
+  stopBtn.disabled = false;
+  document.querySelectorAll('input[name="source"]').forEach((r) => (r.disabled = true));
+});
+
+stopBtn.addEventListener("click", () => {
+  if (mediaRecorder && mediaRecorder.state !== "inactive") mediaRecorder.stop();
+  if (socket) socket.close();
+  statusEl.textContent = "Berhenti merekam";
+  startBtn.disabled = false;
+  stopBtn.disabled = true;
+  document.querySelectorAll('input[name="source"]').forEach((r) => (r.disabled = false));
+});
+</script>
+
+</body>
+</html>
